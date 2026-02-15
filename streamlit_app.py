@@ -1,5 +1,26 @@
 import streamlit as st
 import pandas as pd
+import os
+import joblib
+
+from sklearn.preprocessing import LabelEncoder, StandardScaler
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import LogisticRegression
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.naive_bayes import GaussianNB
+from sklearn.ensemble import RandomForestClassifier
+from xgboost import XGBClassifier
+from sklearn.metrics import (
+    accuracy_score, roc_auc_score, precision_score,
+    recall_score, f1_score, matthews_corrcoef,
+    confusion_matrix, classification_report
+)
+
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+st.title("Adult Census Income Classification")
 
 columns = [
     "age", "workclass", "fnlwgt", "education", "education-num",
@@ -7,35 +28,38 @@ columns = [
     "capital-gain", "capital-loss", "hours-per-week", "native-country", "income"
 ]
 
-st.title("Adult Census Income Classification")
+@st.cache_data
+def load_data(file_path=None, uploaded_file=None):
+    if uploaded_file is not None:
+        return pd.read_csv(uploaded_file, names=columns)
+    else:
+        return pd.read_csv(file_path, header=None, names=columns)
 
-
-data = pd.read_csv("adult.data", header=None, names=columns)
-
+data = load_data(file_path="adult.data")
 
 uploaded_file = st.file_uploader("Upload CSV", type="csv")
 if uploaded_file is not None:
-    data = pd.read_csv(uploaded_file, names=columns)
+    data = load_data(uploaded_file=uploaded_file)
 
 st.write("Preview of dataset:", data.head())
 
-from sklearn.preprocessing import LabelEncoder, StandardScaler
-from sklearn.model_selection import train_test_split
+@st.cache_data
+def preprocess_data(data):
+    data = data.replace("?", pd.NA).dropna()
+    categorical_cols = data.select_dtypes(include="object").columns
+    for col in categorical_cols:
+        le = LabelEncoder()
+        data[col] = le.fit_transform(data[col])
+    return data
 
-data = data.replace("?", pd.NA).dropna()
-
-
-categorical_cols = data.select_dtypes(include="object").columns
-for col in categorical_cols:
-    le = LabelEncoder()
-    data[col] = le.fit_transform(data[col])
-
+data = preprocess_data(data)
 
 X = data.drop("income", axis=1)
 y = data["income"]
 
-X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
-
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42
+)
 
 scaler = StandardScaler()
 X_train = scaler.fit_transform(X_train)
@@ -44,20 +68,6 @@ X_test = scaler.transform(X_test)
 st.write("Preprocessing complete. Training data shape:", X_train.shape)
 
 
-from sklearn.linear_model import LogisticRegression
-from sklearn.tree import DecisionTreeClassifier
-from sklearn.neighbors import KNeighborsClassifier
-from sklearn.naive_bayes import GaussianNB
-from sklearn.ensemble import RandomForestClassifier
-from xgboost import XGBClassifier
-from sklearn.metrics import accuracy_score, roc_auc_score, precision_score, recall_score, f1_score, matthews_corrcoef
-
-import joblib
-import os
-
-
-os.makedirs("model", exist_ok=True)
-
 models = {
     "Logistic Regression": LogisticRegression(max_iter=1000),
     "Decision Tree": DecisionTreeClassifier(),
@@ -65,14 +75,24 @@ models = {
     "Naive Bayes": GaussianNB(),
     "Random Forest": RandomForestClassifier(),
     "XGBoost": XGBClassifier(use_label_encoder=False, eval_metric="logloss")
-}
+
+@st.cache_resource
+def train_model(model, X_train, y_train):
+    model.fit(X_train, y_train)
+    return model
 
 results = []
+trained_models = {}
+
+os.makedirs("model", exist_ok=True)
+
 for name, model in models.items():
-    model.fit(X_train, y_train)
-    preds = model.predict(X_test)
-    probs = model.predict_proba(X_test)[:,1] if hasattr(model, "predict_proba") else None
-    
+    trained_model = train_model(model, X_train, y_train)
+    trained_models[name] = trained_model
+
+    preds = trained_model.predict(X_test)
+    probs = trained_model.predict_proba(X_test)[:, 1] if hasattr(trained_model, "predict_proba") else None
+
     metrics = {
         "Model": name,
         "Accuracy": accuracy_score(y_test, preds),
@@ -84,35 +104,30 @@ for name, model in models.items():
     }
     results.append(metrics)
 
-    
     filename = f"model/{name.replace(' ', '_').lower()}.pkl"
-    joblib.dump(model, filename)
+    joblib.dump(trained_model, filename)
 
 results_df = pd.DataFrame(results)
 st.write("Model Comparison Table", results_df)
-
-import matplotlib.pyplot as plt
-import seaborn as sns
-from sklearn.metrics import confusion_matrix, classification_report
 
 
 selected_model = st.selectbox("Select a model to view details", list(models.keys()))
 
 if selected_model:
-    model = models[selected_model]
+    model = trained_models[selected_model]
     preds = model.predict(X_test)
 
-    # Confusion Matrix
+ 
     cm = confusion_matrix(y_test, preds)
     fig, ax = plt.subplots()
     sns.heatmap(cm, annot=True, fmt="d", cmap="Blues", ax=ax)
     st.pyplot(fig)
 
-    # Classification Report
+ 
     st.text("Classification Report:")
     st.text(classification_report(y_test, preds))
 
-    # Observations
+   
     st.subheader("Model Performance Observation")
     observations = {
         "Logistic Regression": "Achieved ~82% accuracy. Performs well on linearly separable features, but struggles with complex non-linear relationships. Higher precision for class 0, weaker recall for class 1.",
